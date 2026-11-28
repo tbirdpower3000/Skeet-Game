@@ -112,7 +112,7 @@
   const store = VRE.store;
   // The version of this page. It goes up by one with every change to the game, is shown beside the title, and is saved
   // with each round, so it is always clear which version is on screen and which one a result came from.
-  const VERSION = 'v0.26';
+  const VERSION = 'v0.27';
   $('ver').textContent = VERSION;
   const say = (t) => ($('status').textContent = t || '');
 
@@ -371,7 +371,7 @@
   //   so a reading hovering near one level can't fire twice.
   // - A shot counts only if the thumb had been up for 150 ms first (a "deliberate" press), which drops flickers.
   const WIDTH_TO_LENGTH = 1.35, COCK_MS = 90; // (the thumb need only stay up for 90 ms to be ready again; it was 150 until v0.26)
-  const trig = Object.assign({ r: 0, hi: 0.6, lo: 0.2, cocked: false, since: 0, fireAt: 0, cockAt: 0 }, store.get('skeetVRTrigger3', {}), { cocked: false, since: 0 });
+  const trig = Object.assign({ r: 0, hi: 0.6, lo: 0.2, cocked: false, since: 0, fireAt: 0, cockAt: 0 }, store.get('skeetVRTrigger3', {}), { cocked: false, since: 0, blind: false, upN: 0 });
   const trigF = new OneEuro(3, 1);
   const trigLog = []; // the last half second of readings, to find when a drop began
   // Each hand has its own thumb. The two heights the trigger works from ("up" and "down") are learned for the hand in
@@ -385,11 +385,12 @@
     if (label === hands2.seen) hands2.run++; else { hands2.seen = label; hands2.run = 1; }
     if (label === hands2.now || hands2.run < 4) return;
     const first = !hands2.now;
-    if (!first) trigBy[hands2.now] = { hi: trig.hi, lo: trig.lo, cal: !!trig.cal };
+    if (!first) trigBy[hands2.now] = { hi: trig.hi, lo: trig.lo, cal: !!trig.cal, cocked: !!trig.cocked }; // its heights, and whether it is loaded
     hands2.now = label;
     if (first) return; // the first hand of the visit takes the heights that were saved
     hands2.swaps++;
-    Object.assign(trig, trigBy[label] || { cal: false }, { cocked: false, since: 0, peak: null, still: 0 });
+    const was = trigBy[label];
+    Object.assign(trig, was || { cal: false }, { cocked: !!(was && was.cocked), blind: !!(was && was.cocked), upN: 0, since: 0, peak: null, still: 0 }); // a hand that was loaded when it was put down is loaded when it comes back
     trigF.reset(); trigLog.length = 0;
     handRaw.ok = false; rest.has = false; box.has = false; // and the aim is taken up afresh from where this hand is
   }
@@ -441,6 +442,14 @@
     // from the phone, "lower the effort to reload"). It stays clear above the height that fires, so it cannot flutter.
     trig.cockAt = Math.max(trig.fireAt + 0.08 * trig.hi, trig.lo + 0.48 * g);
     if (S.m) { if (r > S.m.thumbHi) S.m.thumbHi = r; if (r < S.m.thumbLo) S.m.thumbLo = r; }
+    // A loaded hand that was out of sight (or has just been swapped back to) is still loaded, but it cannot fire until
+    // its thumb has been seen up again, twice running: otherwise a hand coming back into view with its thumb already
+    // down would fire by itself.
+    if (trig.blind) {
+      if (r > trig.fireAt) { if ((trig.upN = (trig.upN || 0) + 1) >= 2) { trig.blind = false; trig.since = Math.min(trig.since, now - COCK_MS); } }
+      else trig.upN = 0;
+      return;
+    }
     if (!trig.cocked && r > trig.cockAt) { trig.cocked = true; trig.since = now; }
     else if (trig.cocked && r < trig.fireAt) {
       trig.cocked = false;
@@ -492,7 +501,7 @@
       feedTrigger(reading, now);
       if (rec && rec.on) { headAt(tCap, recQ); rec.frame(now, now - tCap, recQ.toArray(), lm, res.worldLandmarks && res.worldLandmarks[0], [typeof reading === 'number' && isFinite(reading) ? reading : -1, ms]); }
     } else {
-      if (rec && rec.on) { headAt(now - cam.delay, recQ); rec.frame(now, cam.delay, recQ.toArray(), null, null); } handRaw.ok = false; handRaw.ptsOk = false; trig.cocked = false; trigF.reset(); }
+      if (rec && rec.on) { headAt(now - cam.delay, recQ); rec.frame(now, cam.delay, recQ.toArray(), null, null); } handRaw.ok = false; handRaw.ptsOk = false; trigF.reset(); if (trig.cocked) trig.blind = true; trig.upN = 0; } // a loaded hand stays loaded while it is out of sight (it used to have to be reloaded every time the hand was lost, until v0.27)
     if (S.phase === 'play') { if (lm) S.m.handFrames++; else S.m.lostFrames++; }
   }
 
@@ -934,7 +943,7 @@
       reload.g.visible = S.mode === 'hand';
       if (reload.g.visible) {
         const span = Math.max(0.001, trig.cockAt - trig.fireAt);
-        let f = trig.cocked ? 0.75 + 0.25 * Math.min(1, (now - trig.since) / COCK_MS) : 0.75 * Math.max(0, Math.min(1, (trig.r - trig.fireAt) / span));
+        let f = trig.cocked ? (trig.blind ? 1 : 0.75 + 0.25 * Math.min(1, (now - trig.since) / COCK_MS)) : 0.75 * Math.max(0, Math.min(1, (trig.r - trig.fireAt) / span));
         f = Math.min(f, Math.max(0, (now - shot.last) / 250)); // and no two shots within a quarter of a second
         const was = reload.ready;
         reload.fill = f; reload.ready = f >= 1;
