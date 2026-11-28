@@ -182,6 +182,7 @@ this site. Checked in a desktop browser; not yet looked at through a viewer.
 The version is shown beside the title on the setup page and saved with every round
 (`ver`). It goes up by one with every change to the game. Newest first.
 
+- **v0.23** (28 Nov 2026): Runs inside the VR Portal home screen. Picked there, the game opens in the same page: the home's camera, sound and motion sensors are lent to it, so nothing is asked again and the view does not drop out. Exit goes back to the home screen. (Needs engine 1.6.0. Opened on its own page, nothing changes.)
 - **v0.22** (28 Nov 2026): Opened from the VR Portal home screen, the game starts in VR at once with the choices made last time, skipping the start page. If the phone wants to be asked about motion again, the whole screen is the button: one press of the viewer's button.
 - **v0.21** (28 Nov 2026): Opened from the VR Portal home screen (`?from=home`), the start page shows a link back to it. No change to play.
 - **v0.20** (27 Nov 2026): Clean-up, no change to play: leftovers removed (two hidden houses, a blade-speed reading from Fruit Slicer, fields that were written and never read), and this page's Status and camera notes brought up to date.
