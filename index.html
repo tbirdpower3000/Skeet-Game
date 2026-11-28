@@ -101,9 +101,10 @@
   const $ = (id) => document.getElementById(id);
   // the shared VR engine (the VR-Portal repo) must have loaded; without it nothing below can run
   if (!window.VRE) { $('status').textContent = 'The VR engine could not be loaded. Check the connection and reload.'; $('go').disabled = true; return; }
+  // (the phone may still hold an older copy of the engine for a few minutes after an update)
+  if (!VRE.head || !VRE.eyes || !VRE.homeStart) { $('status').textContent = 'This phone is holding an older copy of the VR engine. Reload the page in a minute or two.'; $('go').disabled = true; return; }
   const D = Math.PI / 180;
   const Q = new URLSearchParams(location.search);
-  if (Q.get('from') === 'home') $('backHome').hidden = false; // opened from the VR Portal home screen: offer the way back
   const TOUCH = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
   const STEREO = Q.has('stereo') ? Q.get('stereo') !== '0' : TOUCH;
   const CLAYS = +Q.get('n') || 20; // clays in a round
@@ -111,7 +112,7 @@
   const store = VRE.store;
   // The version of this page. It goes up by one with every change to the game, is shown beside the title, and is saved
   // with each round, so it is always clear which version is on screen and which one a result came from.
-  const VERSION = 'v0.24';
+  const VERSION = 'v0.25';
   $('ver').textContent = VERSION;
   const say = (t) => ($('status').textContent = t || '');
 
@@ -212,6 +213,23 @@
   const crossMat = new THREE.MeshBasicMaterial({ color: 0xffd88a, depthTest: false, transparent: true, opacity: 0.95 });
   cross.add(new THREE.Mesh(new THREE.RingGeometry(0.05, 0.072, 32), crossMat), new THREE.Mesh(new THREE.CircleGeometry(0.013, 12), crossMat));
   cross.children.forEach((c) => (c.renderOrder = 21));
+  // The reload bar, under the crosshair. After a shot the trigger has to be made ready again: the thumb goes back up,
+  // past a certain height, and stays there a moment. The bar shows how far along that is. It is empty with the thumb
+  // down, fills as the thumb comes up (three quarters of the way when the thumb is high enough), fills the rest while
+  // the thumb is held there, and turns green, with a click-clack, when the next shot is ready. Only with the finger gun.
+  const reload = { fill: 0, ready: false, g: new THREE.Group() };
+  {
+    const back = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.074), new THREE.MeshBasicMaterial({ color: 0x070b14, depthTest: false, transparent: true, opacity: 0.85 }));
+    const geo = new THREE.PlaneGeometry(0.4, 0.05); geo.translate(0.2, 0, 0); // grows from its left end (the bar is about 9 degrees wide and 1.2 tall)
+    reload.bar = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xffb347, depthTest: false, transparent: true, opacity: 0.95 }));
+    reload.bar.position.x = -0.2;
+    const mark = new THREE.Mesh(new THREE.PlaneGeometry(0.008, 0.074), new THREE.MeshBasicMaterial({ color: 0xe9eef5, depthTest: false, transparent: true, opacity: 0.7 }));
+    mark.position.x = -0.2 + 0.4 * 0.75; // where the thumb is high enough
+    back.renderOrder = 21; reload.bar.renderOrder = 22; mark.renderOrder = 23;
+    reload.g.add(back, reload.bar, mark);
+    reload.g.position.y = -0.165;
+    cross.add(reload.g);
+  }
   scene.add(cross);
   // The hand as the game sees it, drawn over your own: a line along the index finger with a dot on its tip, a dot on
   // the thumb's tip, and a line across the gap between the thumb's tip and the finger, which is the thing the trigger
@@ -247,18 +265,12 @@
 
   // With the phone's rotation lock on, the page stays upright when the phone is turned sideways. The motion sensors still
   // show which way it was turned, so the whole view is drawn sideways to match (rot is that quarter turn, in degrees).
-  let rot = 0;
+  // The head (which way you are looking, the rotation-lock quarter turn, dragging on a desktop, the viewer's button as
+  // a tap) is the engine's, shared with the other game since engine 1.7.0; it was this page's own text before.
+  const head = VRE.head({ camera, el: renderer.domElement, onTurn: () => resize(), onTap: () => fire('tap') });
   function resize() {
-    const pw = innerWidth, ph = innerHeight, pageLand = !TOUCH || pw > ph;
-    if (pageLand) rot = 0;
-    const turned = !pageLand && rot !== 0, w = turned ? ph : pw, h = turned ? pw : ph;
-    S.w = w; S.h = h; S.ready = pageLand || turned;
-    const st = $('view').style;
-    st.width = w + 'px'; st.height = h + 'px';
-    st.transform = `translate(-50%, -50%) rotate(${rot}deg)`;
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.updateProjectionMatrix();
+    const f = head.fit($('view'), renderer), w = f.w, h = f.h, turned = f.turned, rot = f.rot; // the view's size and turn, as the phone is held
+    S.w = w; S.h = h; S.ready = f.ready;
     const eyeAsp = (STEREO ? w / 2 : w) / h;
     // the camera picture is scaled to cover each eye's view (the overflow falls outside the view). With rotation lock on,
     // the camera's picture stays upright to the phone, so it is turned a quarter to stay upright to the room.
@@ -270,54 +282,6 @@
     vplane.rotation.z = pic.rz;
     $('turn').hidden = !(S.on && !S.ready);
   }
-
-  // ---------- head tracking ----------
-  const devQ = new THREE.Quaternion(), yawQ = new THREE.Quaternion();
-  const q1 = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2), zee = new THREE.Vector3(0, 0, 1), eul = new THREE.Euler(), q0 = new THREE.Quaternion();
-  let haveMotion = false, drag = { yaw: 0, pitch: 0 }, recentre = true;
-  const fwd = new THREE.Vector3(), upY = new THREE.Vector3(0, 1, 0);
-  function onOrient(e) {
-    if (e.alpha == null) return;
-    haveMotion = true;
-    eul.set(e.beta * D, e.alpha * D, -e.gamma * D, 'YXZ');
-    devQ.setFromEuler(eul).multiply(q1);
-    let o = (screen.orientation && screen.orientation.angle) != null ? screen.orientation.angle : window.orientation || 0;
-    if (TOUCH && innerHeight > innerWidth) {
-      // the page is upright: is the phone itself on its side? Its right-hand edge points up or down when it is.
-      const ry = fwd.set(1, 0, 0).applyQuaternion(devQ).y, nr = ry > 0.6 ? 90 : ry < -0.6 ? -90 : Math.abs(ry) < 0.3 ? 0 : rot;
-      if (nr !== rot) { rot = nr; resize(); }
-      o = rot;
-    }
-    devQ.multiply(q0.setFromAxisAngle(zee, -o * D));
-  }
-  function applyHead() {
-    if (haveMotion) {
-      if (recentre) {
-        fwd.set(0, 0, -1).applyQuaternion(devQ);
-        yawQ.setFromAxisAngle(upY, -Math.atan2(-fwd.x, -fwd.z));
-        recentre = false; headJump = true;
-      }
-      camera.quaternion.copy(yawQ).multiply(devQ);
-    } else if (drag.q) camera.quaternion.fromArray(drag.q).normalize(); // a replayed head, in tests
-    else {
-      eul.set(drag.pitch, drag.yaw, 0, 'YXZ');
-      camera.quaternion.setFromEuler(eul);
-    }
-    camera.updateMatrixWorld(true);
-  }
-  let pd = null;
-  renderer.domElement.addEventListener('pointerdown', (e) => { pd = [e.clientX, e.clientY, false]; });
-  renderer.domElement.addEventListener('pointermove', (e) => {
-    if (!pd || haveMotion) return;
-    const dx = e.clientX - pd[0], dy = e.clientY - pd[1];
-    if (Math.abs(dx) + Math.abs(dy) > 4) pd[2] = true;
-    drag.yaw -= dx * 0.004; drag.pitch = Math.max(-1.2, Math.min(1.2, drag.pitch - dy * 0.004));
-    pd[0] = e.clientX; pd[1] = e.clientY;
-  });
-  renderer.domElement.addEventListener('pointerup', () => {
-    if (pd && !pd[2]) fire('tap'); // the viewer's button is a tap on the screen
-    pd = null;
-  });
 
   // ---------- hand tracking (rear camera) ----------
   // Filters carried over from the hand-control training page and Hand Hub, where they were tried against alternatives:
@@ -341,7 +305,6 @@
   const handRaw = { ok: false, yaw: 0, pitch: 0, vy: 0, vp: 0, t: 0, label: '', edge: 1, fast: 0, palm: 0.12, ref: new THREE.Vector3(0, 0, -1) };
   const handMot = VRE.Motion ? new VRE.Motion() : null; // the atlas's tracker for a moving hand (engine 1.2.0 and later)
   const headLog = [];    // where the head has pointed over the last four tenths of a second
-  let headJump = false;  // the view was just set straight ahead again: directions from before no longer mean the same
   const qThen = new THREE.Quaternion(), qInv = new THREE.Quaternion(), sv = new THREE.Vector3();
   function headAt(t, out) {
     for (let i = headLog.length - 1; i >= 0; i--) if (headLog[i].t <= t) return out.copy(headLog[i].q);
@@ -692,7 +655,7 @@
     Object.assign(PR, { since: performance.now(), fired: 0, step: 1, n: 0, hold: 0, up: 0, upN: 0, armed: false, low: 0, lowN: 0, next: 0, away: 0, msg: '', t0: performance.now(), drops: 0 });
     if (PR.disc) scene.remove(PR.disc.m);
     practiceDisc();
-    S.phase = 'practice'; recentre = true; recEvent('practice');
+    S.phase = 'practice'; head.recenter(); recEvent('practice');
     hud.visible = false; panel.visible = false;
   }
   function endPractice(done) {
@@ -707,7 +670,7 @@
     // viewer, say), straight ahead is set again
     fwd2.set(0, 0, -1).applyQuaternion(camera.quaternion);
     PR.away = Math.abs(Math.atan2(fwd2.x, -fwd2.z)) / D > 35 ? PR.away + real : 0;
-    if (PR.away > 1) { PR.away = 0; recentre = true; }
+    if (PR.away > 1) { PR.away = 0; head.recenter(); }
     // Generous on purpose: the ring only has to be near the disc (within 5 degrees of its edge), and a shot counts if
     // the ring was near the disc at any moment in the last 0.7 s, because dropping the thumb jerks the hand.
     const NEAR = SPREAD + 2.5, d = PR.disc, seen = blade.ok && handRaw.ok, on = !!d && seen && offOne(blade.dir, d.m.position) <= NEAR;
@@ -807,7 +770,7 @@
           S.cued = true; sfx('cue');
           // if you have turned well away from the field since, it is brought back in front of you before the throw
           fwd2.set(0, 0, -1).applyQuaternion(camera.quaternion);
-          if (Math.abs(Math.atan2(fwd2.x, -fwd2.z)) / D > 35) recentre = true;
+          if (Math.abs(Math.atan2(fwd2.x, -fwd2.z)) / D > 35) head.recenter();
         }
         if (now >= S.next) { S.plan.shift().forEach(launch); S.cued = false; }
       }
@@ -839,7 +802,7 @@
     box.sum = 0; box.n = 0;
     S.plan = makePlan(CLAYS); S.cued = false; S.dwell = 0; detN = 0; detMs = 0; perf.n = 0; perf.sum = 0;
     panel.visible = false; hud.visible = true;
-    recentre = true;
+    head.recenter();
     S.phase = 'count'; S.count = performance.now(); S.tick = 99; recEvent('round');
   }
   function endRound() {
@@ -881,6 +844,7 @@
       else if (name === 'launch') { hiss('bandpass', 700, 1500, 3, 0.16, 0.28, a); tone('sine', 220, 330, 0.12, 0.08, a); }
       else if (name === 'cue') tone('square', 880, 880, 0.12, 0.07, 0);
       else if (name === 'dry') tone('square', 1400, 1400, 0.03, 0.05, 0);
+      else if (name === 'reload') { hiss('bandpass', 2400, 1800, 6, 0.035, 0.22, a); tone('square', 520, 380, 0.03, 0.07, a); hiss('bandpass', 3200, 2200, 5, 0.045, 0.28, a, 0.085); tone('square', 760, 520, 0.035, 0.08, a, 0.085); } // click, clack: the next shot is ready
       else if (name === 'drop') tone('sine', 150, 60, 0.18, 0.1, a);
       else if (name === 'count') tone('square', 440, 440, 0.09, 0.08, 0);
       else if (name === 'go') { tone('square', 660, 660, 0.09, 0.09, 0); tone('square', 990, 990, 0.2, 0.09, 0, 0.1); }
@@ -897,8 +861,8 @@
     const gap = now - last, real = Math.min(0.3, gap / 1000 || 0.016), dt = Math.min(0.05, real);
     last = now;
     pace(now, gap);
-    applyHead();
-    if (headJump) { headJump = false; headLog.length = 0; aimLog.length = 0; handRaw.ok = false; rest.has = false; box.has = false; } // straight ahead was just set again
+    head.apply();
+    if (head.jumped) { headLog.length = 0; aimLog.length = 0; handRaw.ok = false; rest.has = false; box.has = false; } // straight ahead was just set again
     headLog.push({ t: now, q: camera.quaternion.clone() }); while (headLog.length && now - headLog[0].t > 400) headLog.shift();
     if (S.mode === 'hand') trackHand(now);
     updateBlade(now, dt);
@@ -922,7 +886,7 @@
       drawText(hud, ['🎯 0/0']);
       // the field is set straight ahead of where you are looking now, as the throws begin: the button may have been
       // pressed before the phone went into the viewer, facing anywhere
-      if (left <= -0.4) { note.visible = false; S.phase = 'play'; S.next = now + 900; recentre = true; }
+      if (left <= -0.4) { note.visible = false; S.phase = 'play'; S.next = now + 900; head.recenter(); }
     } else if (S.phase === 'play') play(now, dt);
     else if (S.phase === 'end') {
       fwd2.set(0, 0, -1).applyQuaternion(camera.quaternion);
@@ -943,6 +907,20 @@
       cross.scale.setScalar(1 + shot.kick * 0.9);
       crossMat.color.setHex(S.mode === 'hand' && !trig.cocked ? 0x9fb0c6 : 0xffd88a);
       crossMat.opacity = S.mode === 'hand' && handRaw.edge < 0.08 ? 0.4 : 0.95; // faint where the camera is about to lose the hand
+      // the reload bar: how far the trigger is from being ready for the next shot
+      reload.g.visible = S.mode === 'hand';
+      if (reload.g.visible) {
+        const span = Math.max(0.001, trig.cockAt - trig.fireAt);
+        let f = trig.cocked ? 0.75 + 0.25 * Math.min(1, (now - trig.since) / COCK_MS) : 0.75 * Math.max(0, Math.min(1, (trig.r - trig.fireAt) / span));
+        f = Math.min(f, Math.max(0, (now - shot.last) / 250)); // and no two shots within a quarter of a second
+        const was = reload.ready;
+        reload.fill = f; reload.ready = f >= 1;
+        // the sound of it: once, as the bar turns green after having been empty (not when a hand first comes into view)
+        if (f < 0.3) reload.spent = true;
+        if (reload.ready && !was && reload.spent && (S.phase === 'play' || S.phase === 'practice')) { reload.spent = false; reload.sounds = (reload.sounds || 0) + 1; sfx('reload', panOf(blade.dir)); }
+        reload.bar.scale.x = Math.max(0.001, f);
+        reload.bar.material.color.setHex(reload.ready ? 0x7cfc8a : f >= 0.75 ? 0xffd88a : 0xffb347);
+      }
     }
     // the drawn finger and thumb: each point where the camera saw it, moved along with the steadied fingertip
     gunG.visible = S.mode === 'hand' && handRaw.ok && !!handRaw.pts;
@@ -963,20 +941,7 @@
     tracer.visible = now < shot.until;
 
     const w = S.w, h = S.h; // the renderer takes these in screen pixels and applies the pixel ratio itself
-    renderer.setScissorTest(false);
-    renderer.clear();
-    if (STEREO && lens.on) lensRender(w, h);
-    else if (STEREO) {
-      stereo.update(camera);
-      renderer.setScissorTest(true);
-      renderer.setScissor(0, 0, w / 2, h); renderer.setViewport(0, 0, w / 2, h);
-      renderer.render(scene, stereo.cameraL);
-      renderer.setScissor(w / 2, 0, w / 2, h); renderer.setViewport(w / 2, 0, w / 2, h);
-      renderer.render(scene, stereo.cameraR);
-    } else {
-      renderer.setViewport(0, 0, w, h);
-      renderer.render(scene, camera);
-    }
+    VRE.eyes({ renderer, scene, camera, stereo, lens, lensRender, both: STEREO }, w, h);
   }
 
   // ---------- start / stop ----------
@@ -987,13 +952,7 @@
     say('Starting…');
     sound.wake();
     // motion: iPhone asks once, and only from a button press
-    try {
-      if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function') {
-        const r = await DeviceOrientationEvent.requestPermission();
-        if (r !== 'granted') say('Motion was not allowed, so drag the picture to look around.');
-      }
-    } catch (e) {}
-    window.addEventListener('deviceorientation', onOrient);
+    if ((await head.ask()) === 'refused') say('Motion was not allowed, so drag the picture to look around.');
     S.mode = want; S.why = '';
     setSteady(+$('steady').value);
     { const how = (document.querySelector('input[name=aimHow]:checked') || {}).value || 'tip'; rest.on = how === 'fine'; box.on = how === 'box'; rest.has = box.has = false; S.aimHow = how; }
@@ -1017,7 +976,7 @@
     try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) {}
     if (rec && S.mode === 'hand' && $('recOn').checked) rec.start({ game: 'skeet', ver: VERSION, cam: S.cam || '', camFps: S.camFps || 0, camWide: S.camWide || '', camLens: S.camLens || '', vw: vid.videoWidth, vh: vid.videoHeight, aimHow: S.aimHow, steady: AIM_F.level, handOn: handSys.on, camDelay: CAM_DELAY, screen: [innerWidth, innerHeight], trig: { hi: trig.hi, lo: trig.lo, cal: !!trig.cal } });
     S.phase = 'wait'; S.practice = null;
-    hud.visible = false; panel.visible = false; recentre = true;
+    hud.visible = false; panel.visible = false; head.recenter();
     if (S.mode === 'hand' && $('practice').checked) startPractice();
     last = performance.now();
     requestAnimationFrame(frame);
@@ -1035,36 +994,17 @@
     drawRounds();
   }
   $('go').onclick = start;
-  // Opened from the VR Portal home screen: go straight into the game, with the choices made last time, and without the
-  // start page. Permissions cannot be handed from one page to the next; what a phone remembers for this site, it
-  // remembers by itself. So: if motion is already flowing (the phone was allowed on this site this visit), the game
-  // starts at once. A phone that wants to be asked again will only ask after a press, so the whole screen becomes the
-  // button, for one press of the viewer's button.
-  if (VRE.host) { $('setup').hidden = true; start(); } // inside the home screen: its camera, sound and motion are lent, so there is nothing to wait for
-  else if (Q.get('from') === 'home') {
-    const tap = document.createElement('div'), side = TOUCH && innerHeight > innerWidth;
-    tap.id = 'tapStart';
-    tap.style.cssText = 'position:fixed;inset:0;z-index:99;display:flex;flex-direction:' + (side ? 'column' : 'row') + ';background:#070b14;color:#e9eef5;font:600 1.4rem system-ui,sans-serif;text-align:center;cursor:pointer';
-    tap.innerHTML = [0, 1].map(() => '<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:12px"><span style="width:84px;height:84px;border-radius:50%;border:6px solid #ffd88a;box-sizing:border-box"></span><b>Press the button to start</b></div>').join('');
-    document.body.appendChild(tap);
-    const begin = () => { if (!tap.parentNode) return; tap.remove(); start(); };
-    tap.onclick = begin;
-    const asks = window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function';
-    let flowing = false;
-    const hear = (e) => { if (e.alpha != null) flowing = true; };
-    addEventListener('deviceorientation', hear);
-    setTimeout(() => { removeEventListener('deviceorientation', hear); if (flowing || !asks) begin(); }, 600);
-  }
-  // Inside the home screen, Exit goes back to it: the camera is the home's and is left open, and the home takes the
-  // frame away. On its own page, Exit goes back to the start page as before.
-  $('leave').onclick = () => { if (VRE.host && VRE.host.back) { S.on = false; S.stream = null; VRE.host.back(); } else stop(); };
+  // Opened from the VR Portal home screen (inside it, or on this page with ?from=home): straight into the game with
+  // the choices made last time. The engine does it, the same for every game (VRE.homeStart).
+  VRE.homeStart(start);
+  $('leave').onclick = VRE.exitTo(stop, S); // inside the home screen, Exit goes back to it; here, to the start page
   $('turnExit').onclick = stop;
   addEventListener('resize', resize);
   vid.addEventListener('loadedmetadata', resize);
   document.addEventListener('visibilitychange', () => { if (document.hidden && S.on) stop(); });
 
   // for checks: read the state, point the head, place the hand in the camera picture, feed the thumb trigger, or fire
-  window.__skeet = { rec, headQ(q) { drag.q = q; }, box, FIELD, AIM_F, setSteady, gunG, PR, VERSION, roi, handSys, S, camera, lens, blade, trig, shot, perf, snd, pic, fire, feedTrigger, thumbReading, look(yawDeg, pitchDeg) { drag.yaw = yawDeg * D; drag.pitch = pitchDeg * D; }, hand(u, v, agoMs) { if (u == null) handRaw.ok = false; else { const n = performance.now(); sight(n, u, v, n - (agoMs || 0)); } }, rest, handRaw, cam, setMode(m) { S.mode = m; } };
+  window.__skeet = { reload, rec, headQ(q) { head.test.quat(q); }, box, FIELD, AIM_F, setSteady, gunG, PR, VERSION, roi, handSys, S, camera, lens, blade, trig, shot, perf, snd, pic, fire, feedTrigger, thumbReading, look(yawDeg, pitchDeg) { head.test.look(yawDeg, pitchDeg); }, hand(u, v, agoMs) { if (u == null) handRaw.ok = false; else { const n = performance.now(); sight(n, u, v, n - (agoMs || 0)); } }, rest, handRaw, cam, setMode(m) { S.mode = m; } };
 })();
 </script>
 </body>
