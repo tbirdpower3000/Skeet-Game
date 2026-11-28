@@ -182,6 +182,7 @@ this site. Checked in a desktop browser; not yet looked at through a viewer.
 The version is shown beside the title on the setup page and saved with every round
 (`ver`). It goes up by one with every change to the game. Newest first.
 
+- **v0.21** (28 Nov 2026): Opened from the VR Portal home screen (`?from=home`), the start page shows a link back to it. No change to play.
 - **v0.20** (27 Nov 2026): Clean-up, no change to play: leftovers removed (two hidden houses, a blade-speed reading from Fruit Slicer, fields that were written and never read), and this page's Status and camera notes brought up to date.
 - **v0.19** (26 Nov 2026): "Record my hand while I play" on the start page. It keeps where your hand's points and your head were during play (no picture), and "Save recording" or "Copy recording" hands it over, so the tracking can be tuned against your own hand.
 - **v0.18** (26 Nov 2026): A third way to aim, the hand box: a box drawn round your hand that follows it, with small hand movements sweeping the crosshair over the whole field. Smoothing as in the Planetary Modeling Atlas (engine 1.2.0), and a tracker jump no longer throws the crosshair. Practice is easier: two steps a disc, a wider zone round the disc, and a shot counts if the ring was near the disc a moment before
