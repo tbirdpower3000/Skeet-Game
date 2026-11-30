@@ -1,14 +1,15 @@
 # Skeet VR
 
-Clay-target shooting for a phone in a Google Cardboard viewer. Clays are thrown
-from high on the left and low on the right and cross about 17 m in front of you. You aim with a finger gun, seen by the phone's rear camera and tracked in the
-browser by [MediaPipe](https://developers.google.com/mediapipe), and fire by
-dropping your thumb.
+Clay-target shooting for a phone in a Google Cardboard viewer, played in the browser. Clays are thrown from high on
+the left and low on the right and cross about 17 m in front of you. You aim with your finger, seen by the phone's
+rear camera, and fire by dropping your thumb; or you aim by looking.
 
-It is built on the same engine as
-[Fruit Slicer VR](https://github.com/tbirdpower3000/VR-FruitSlicer): its own
-side-by-side stereo view, head tracking from the phone's motion sensors, and the
-rear-camera hand tracker.
+**[Play Skeet VR](https://tbirdpower3000.github.io/Skeet-Game/)** · [Privacy](PRIVACY.md) · [Safety and disclaimer](DISCLAIMER.md) · [VR Portal](https://github.com/tbirdpower3000/VR-Portal)
+
+Nothing to install and no account. The camera picture is processed on the phone and never leaves it. The game is
+built on the shared [VR Portal engine](https://github.com/tbirdpower3000/VR-Portal) (two-eyed view, lens correction,
+head tracking, hand tracking by [MediaPipe](https://developers.google.com/mediapipe)) and also opens from the VR
+Portal home screen without leaving the viewer.
 
 ## Play
 
