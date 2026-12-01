@@ -112,7 +112,7 @@
   const store = VRE.store;
   // The version of this page. It goes up by one with every change to the game, is shown beside the title, and is saved
   // with each round, so it is always clear which version is on screen and which one a result came from.
-  const VERSION = 'v0.28';
+  const VERSION = 'v0.29';
   $('ver').textContent = VERSION;
   const say = (t) => ($('status').textContent = t || '');
 
@@ -127,6 +127,7 @@
         `<tr><td>${new Date(r.t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td><td>${r.mode === 'hand' ? 'Finger gun' : 'Gaze'}</td><td>${r.hit}/${r.thrown}</td><td>${r.shots}</td><td>${r.shots ? Math.round(r.acc * 100) + '%' : '–'}</td><td>${r.mode === 'hand' ? r.trigger.thumb : '–'}</td><td>${r.mode === 'hand' && r.hand ? Math.round(r.hand.lostPct * 100) + '%' : '–'}</td></tr>`).join('');
   }
   drawRounds();
+  { const r = document.querySelector('input[name=aim][value="' + String(store.get('skeetVRAim', 'hand')).replace(/[^a-z0-9]/gi, '') + '"]'); if (r) r.checked = true; } /* (v0.29: the way of aiming last chosen, here or on the game's card in the VR Portal home, is the one it starts with) */
   { const how = store.get('skeetVRAimHow', 'tip'); document.querySelectorAll('input[name=aimHow]').forEach((r) => { r.checked = r.value === how; r.onchange = () => store.set('skeetVRAimHow', r.value); }); }
   $('practice').checked = !store.get('skeetVRPracticed3', false);
   const steadyShow = () => { $('steadyO').textContent = ['Normal', 'Steadier', 'Steadiest'][+$('steady').value]; };
@@ -983,6 +984,7 @@
   // ---------- start / stop ----------
   async function start() {
     const want = document.querySelector('input[name=aim]:checked').value;
+    store.set('skeetVRAim', want);
     S.showRoom = $('room').checked;
     snd.on = $('sound').checked;
     say('Starting…');
